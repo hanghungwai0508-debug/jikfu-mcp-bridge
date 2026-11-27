@@ -4,7 +4,7 @@ A single-file, zero-dependency bridge that lets AI tools (Claude Desktop, Claude
 
 Jikfu 橋接檔：令 Claude Desktop／Claude Code／Codex 等 AI 工具連接 Mac 版 Jikfu 1.2.0 或以上。只得一個檔，冇第三方套件。
 
-- Requires: Jikfu Mac 1.2.0+, Node.js 18+. Mac only. Not available in mainland China.
+- Requires: Jikfu Mac 1.2.0+, Node.js 18+. Mac only. Not available in mainland China for now.
 - Setup guide (Traditional Chinese): https://www.henrychan0508.com/Jikfu/mcp.html
 - Bridge version: 1.0.0
 
