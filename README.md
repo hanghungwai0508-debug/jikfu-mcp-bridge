@@ -44,7 +44,7 @@ The result should match `jikfu-mcp-bridge.js.sha256` in this repo and the finger
 
 ## How it works
 
-The bridge speaks MCP over stdio to your AI tool and talks to Jikfu over a local TCP connection on `127.0.0.1` (ports 47931–47935). It stores one approval token per AI tool in `~/.jikfu-mcp/tokens.json` (directory mode 0700, file mode 0600). Nothing is sent over the network.
+The bridge speaks MCP over stdio to your AI tool and talks to Jikfu over a local TCP connection on `127.0.0.1` (ports 47931–47935). It stores one approval token per AI tool in `~/.jikfu-mcp/tokens.json` (directory mode 0700, file mode 0600). The bridge itself makes no other network connections.
 
 ## Tests
 
