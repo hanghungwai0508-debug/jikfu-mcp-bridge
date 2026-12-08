@@ -4,9 +4,9 @@ A single-file, zero-dependency bridge that lets AI tools (Claude Desktop, Claude
 
 Jikfu 橋接檔：令 Claude Desktop／Claude Code／Codex 等 AI 工具連接 Mac 版 Jikfu 1.2.0 或以上。只得一個檔，冇第三方套件。
 
-- Requires: Jikfu Mac 1.2.0+, Node.js 18+. Mac only. Not available in mainland China for now.
+- Requires: Jikfu Mac 1.2.0+, Node.js 18+. Mac only.
 - Setup guide (Traditional Chinese): https://www.henrychan0508.com/Jikfu/mcp.html
-- Bridge version: 1.0.0
+- Bridge version: 1.2.0 (30 tools)
 
 ## Setup
 
@@ -37,14 +37,17 @@ The result should match `jikfu-mcp-bridge.js.sha256` in this repo and the finger
 
 ## What the AI can and cannot do
 
-- Reads text, link and colour cards. Cards you mark "private" are invisible. Image cards and text recognised from images are never exposed.
-- Can add cards, scenarios, modes, tags, favourites and pins. The free plan's 10-card limit still applies.
-- Editing or deleting cards needs your confirmation twice inside Jikfu. Deleted cards go to the 7-day trash.
-- Card text you expose is sent to the AI service you chose, under that service's own terms.
+Cards you mark "private" are invisible to the AI: their text, images and Trash items are never exposed. Text recognised from images is never exposed either. Card text and images you expose are sent to the AI service you chose, under that service's own terms.
+
+- **Read:** `list_scenarios`, `list_cards`, `search_cards`, `read_card`, `read_card_image` (picture of an image card, max 10 MB), `list_compose`, `list_modes`, `list_tags`, `list_trash`.
+- **Add:** `add_cards` (text, link, colour and image cards; for images give `imagePath`, an absolute path to an image file on your Mac, max 10 MB), `create_scenario`, `create_mode`, `create_compose`. The free plan's 10-card limit still applies.
+- **Change, confirmed once in Jikfu:** `rename_scenario`, `rename_mode`, `rename_tag`, `reorder_scenarios`, `move_mode`, `move_cards`, `restore_from_trash`, `set_favourite`, `set_pinned`, `add_tag`.
+- **Change, confirmed twice in Jikfu:** `update_cards` (edit text/link/colour cards; image cards can be retitled, retagged and given a new picture), `update_compose`.
+- **Delete, confirmed twice in Jikfu:** `move_to_trash`, `delete_scenario` (cards go to the 7-day Trash too), `delete_mode` (scenarios and cards are kept), `delete_tag` (cards are kept), `purge_trash` (**permanent, cannot be undone**; the dialog shows how many items).
 
 ## How it works
 
-The bridge speaks MCP over stdio to your AI tool and talks to Jikfu over a local TCP connection on `127.0.0.1` (ports 47931–47935). It stores one approval token per AI tool in `~/.jikfu-mcp/tokens.json` (directory mode 0700, file mode 0600). The bridge itself makes no other network connections.
+The bridge speaks MCP over stdio to your AI tool and talks to Jikfu over a local TCP connection on `127.0.0.1` (ports 47931–47935). It stores one approval token per AI tool in `~/.jikfu-mcp/tokens.json` (directory mode 0700, file mode 0600). The bridge itself makes no other network connections; for image cards it only reads the image files you point it to.
 
 ## Tests
 

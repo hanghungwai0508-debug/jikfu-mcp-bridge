@@ -8,8 +8,9 @@ const path = require('node:path');
 const readline = require('node:readline');
 
 const PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = { name: 'jikfu', version: '1.0.0' };
+const SERVER_INFO = { name: 'jikfu', version: '1.2.0' };
 const CALL_TIMEOUT_MS = 15000;
+const MAX_IMAGE_BYTES = 10000000; // 同 App 一致：圖片卡經 MCP 上限 10 MB
 
 const uuid = (d) => ({ type: 'string', description: d });
 const RO = { readOnlyHint: true };
@@ -19,7 +20,9 @@ const CARD_PROPS = {
   scenarioID: uuid('Target scenario ID. Use either scenarioID or scenarioName.'),
   scenarioName: { type: 'string', description: 'Target scenario name. If not found, a new scenario is created.' },
   title: { type: 'string', description: 'Card title.' },
-  kind: { type: 'string', enum: ['text', 'link', 'color'], description: 'Card kind. Image cards are not supported.' },
+  kind: { type: 'string', enum: ['text', 'link', 'color', 'image'], description: 'Card kind. For kind=image give imagePath (absolute path of an image file on this Mac, max 10 MB).' },
+  imagePath: { type: 'string', description: 'Image cards only: absolute path of an image file (png, jpg, gif, webp, heic), max 10 MB. Read by this bridge on the user\'s Mac.' },
+  imageBase64: { type: 'string', description: 'Image cards only, alternative to imagePath: image file bytes as base64 (max 10 MB).' },
   texts: { type: 'object', additionalProperties: { type: 'string' }, description: 'Language code (zh-Hant, zh-Hans, en...) to text.' },
   links: { type: 'object', additionalProperties: { type: 'string' }, description: 'Language code to URL.' },
   colorHex: { type: 'string', description: 'Colour as hex, for kind=color.' },
@@ -36,9 +39,41 @@ const UPDATE_PROPS = {
   links: { type: 'object', additionalProperties: { type: 'string' }, description: 'Link cards only. Language code to new URL; empty string removes that language. Omit to keep.' },
   colorHex: { type: 'string', description: 'Colour cards only. New hex colour. Omit to keep.' },
   tags: { type: 'array', items: { type: 'string' }, description: 'Replaces the whole tag list. Omit to keep.' },
+  imagePath: { type: 'string', description: 'Image cards only: absolute path of a new image file to replace the picture (max 10 MB). Read by this bridge.' },
+  imageBase64: { type: 'string', description: 'Image cards only, alternative to imagePath: new image bytes as base64 (max 10 MB).' },
 };
 
 const TOOLS = [
+  { name: 'list_modes', description: 'List the user\'s custom modes (groups of scenarios) with how many scenarios each has.',
+    inputSchema: { type: 'object', properties: {} }, annotations: RO },
+  { name: 'list_tags', description: 'List all tags with how many (non-private) cards use each.',
+    inputSchema: { type: 'object', properties: {} }, annotations: RO },
+  { name: 'list_trash', description: 'List items in Jikfu\'s 7-day trash (cards and whole scenarios) with days left. Items from Private cards are not shown.',
+    inputSchema: { type: 'object', properties: {} }, annotations: RO },
+  { name: 'rename_scenario', description: 'Rename a scenario. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { id: uuid('Scenario ID.'), name: { type: 'string', description: 'New name.' } }, required: ['id', 'name'] }, annotations: WR },
+  { name: 'rename_mode', description: 'Rename a custom mode. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { id: uuid('Mode ID from list_modes.'), name: { type: 'string', description: 'New name.' } }, required: ['id', 'name'] }, annotations: WR },
+  { name: 'rename_tag', description: 'Rename a tag on every card that uses it. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { from: { type: 'string', description: 'Current tag name.' }, to: { type: 'string', description: 'New tag name.' } }, required: ['from', 'to'] }, annotations: WR },
+  { name: 'reorder_scenarios', description: 'Put the given scenarios first, in the given order; the others keep their relative order after them. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: uuid('Scenario ID.'), description: 'Scenario IDs in the new order.' } }, required: ['ids'] }, annotations: WR },
+  { name: 'move_mode', description: 'Move a custom mode up (negative offset) or down (positive) in the mode list. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { id: uuid('Mode ID.'), offset: { type: 'integer', description: 'Negative = earlier, positive = later.' } }, required: ['id', 'offset'] }, annotations: WR },
+  { name: 'move_cards', description: 'Move cards to another scenario. Assembly (compose) cards and cards used inside an assembly card cannot be moved. The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { cardIDs: { type: 'array', items: uuid('Card ID.') }, toScenarioID: uuid('Target scenario ID.') }, required: ['cardIDs', 'toScenarioID'] }, annotations: WR },
+  { name: 'restore_from_trash', description: 'Restore items from the trash (ids from list_trash). The user confirms once in Jikfu.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: uuid('Trash item ID from list_trash.') } }, required: ['ids'] }, annotations: WR },
+  { name: 'delete_scenario', description: 'DESTRUCTIVE. Deletes a scenario and ALL its cards into the 7-day trash (restorable for 7 days). Before calling, tell the user which scenario and how many cards. The user must confirm twice in Jikfu.',
+    inputSchema: { type: 'object', properties: { id: uuid('Scenario ID.') }, required: ['id'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
+  { name: 'delete_mode', description: 'DESTRUCTIVE. Deletes a custom mode. Its scenarios and cards are kept (they just leave the mode). The user must confirm twice in Jikfu.',
+    inputSchema: { type: 'object', properties: { id: uuid('Mode ID.') }, required: ['id'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
+  { name: 'delete_tag', description: 'DESTRUCTIVE. Removes a tag from every card and from the tag list (cards are kept). The user must confirm twice in Jikfu.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Tag name.' } }, required: ['name'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
+  { name: 'purge_trash', description: 'DESTRUCTIVE AND IRREVERSIBLE. Permanently deletes items from the trash (ids from list_trash); they cannot be restored. Before calling, list exactly what will be erased and get the user\'s explicit OK. The user must confirm twice in Jikfu, with the count shown.',
+    inputSchema: { type: 'object', properties: { ids: { type: 'array', items: uuid('Trash item ID from list_trash.') } }, required: ['ids'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
+  { name: 'update_compose', description: 'Change an assembly (compose) card: new title and/or new steps (each step = list of card IDs from the same scenario). Omit steps to keep them. The user must confirm twice in Jikfu.',
+    inputSchema: { type: 'object', properties: { cardID: uuid('Assembly card ID from list_compose.'), title: { type: 'string' }, steps: { type: 'array', items: { type: 'array', items: uuid('Card ID.') } } }, required: ['cardID'] }, annotations: { readOnlyHint: false, destructiveHint: true } },
   { name: 'list_scenarios', description: 'List all scenarios (situations) in Jikfu with their modes and card counts.',
     inputSchema: { type: 'object', properties: {} }, annotations: RO },
   { name: 'list_cards', description: 'List all cards inside one scenario.',
@@ -47,7 +82,9 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Search keyword.' } }, required: ['query'] }, annotations: RO },
   { name: 'read_card', description: 'Read the full content of one card.',
     inputSchema: { type: 'object', properties: { id: uuid('Card ID.') }, required: ['id'] }, annotations: RO },
-  { name: 'add_cards', description: 'Add one or more cards to Jikfu. Before calling, list the cards you are about to add in the conversation and wait for the user to explicitly confirm. Text, link and colour cards only. Cards rejected (e.g. free-plan limit) are reported back in "rejected".',
+  { name: 'read_card_image', description: 'Read the picture of an image card (kind=image, or a text card with hasImage=true). Cards the user marked Private are never available. Max 10 MB.',
+    inputSchema: { type: 'object', properties: { id: uuid('Card ID.') }, required: ['id'] }, annotations: RO },
+  { name: 'add_cards', description: 'Add one or more cards to Jikfu. Before calling, list the cards you are about to add in the conversation and wait for the user to explicitly confirm. Text, link, colour and image cards. Cards rejected (e.g. free-plan limit) are reported back in "rejected".',
     inputSchema: { type: 'object', properties: { cards: { type: 'array', items: { type: 'object', properties: CARD_PROPS, required: ['title', 'kind'] }, description: 'Cards to add.' } }, required: ['cards'] }, annotations: WR },
   { name: 'create_scenario', description: 'Create a new scenario, optionally inside a named mode.',
     inputSchema: { type: 'object', properties: { name: { type: 'string', description: 'Scenario name.' }, modeName: { type: 'string', description: 'Optional mode name to put it in.' } }, required: ['name'] }, annotations: WR },
@@ -193,6 +230,22 @@ async function callJikfu(method, params) {
   return unwrap(msg);
 }
 
+// 將 imagePath 讀成 imageBase64（只讀普通檔案、≤10 MB、冇 symlink）；App 端仲會驗圖片格式。
+function prepareImages(args) {
+  if (!args || !Array.isArray(args.cards)) return args;
+  const cards = args.cards.map((c) => {
+    if (!c || typeof c !== 'object' || !c.imagePath) return c;
+    const { imagePath, ...rest } = c;
+    if ((c.kind !== undefined && c.kind !== 'image') || c.imageBase64) return rest;
+    if (!path.isAbsolute(imagePath)) throw new Error('imagePath 要係絕對路徑');
+    const st = fs.lstatSync(imagePath);
+    if (!st.isFile()) throw new Error('imagePath 唔係普通圖片檔案');
+    if (st.size <= 0 || st.size > MAX_IMAGE_BYTES) throw new Error('圖片超過 10 MB 或者係空檔；請先縮細再加入');
+    return { ...rest, imageBase64: fs.readFileSync(imagePath).toString('base64') };
+  });
+  return { ...args, cards };
+}
+
 async function handle(req) {
   const { id, method, params } = req;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
@@ -206,7 +259,12 @@ async function handle(req) {
       const name = params && params.name;
       if (!TOOL_NAMES.has(name)) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
       try {
-        const r = await callJikfu(name, params.arguments || {});
+        const args = (name === 'add_cards' || name === 'update_cards') ? prepareImages(params.arguments || {}) : (params.arguments || {});
+        const r = await callJikfu(name, args);
+        if (name === 'read_card_image' && r && r.base64) {
+          return ok({ content: [{ type: 'image', data: r.base64, mimeType: r.mimeType },
+                                { type: 'text', text: JSON.stringify({ mimeType: r.mimeType, byteCount: r.byteCount }) }] });
+        }
         return ok({ content: [{ type: 'text', text: JSON.stringify(r === undefined ? {} : r) }] });
       } catch (e) {
         return ok({ isError: true, content: [{ type: 'text', text: e.message }] });

@@ -20,6 +20,7 @@ function fakeJikfu({ deny = false } = {}) {
         if (st.deny) rep = { id: req.id, error: { code: 'denied', message: 'x' } };
         else { const t = `tok${++st.issued}`; st.valid.add(t); rep = { id: req.id, result: { token: t } }; }
       } else if (!st.valid.has(req.token)) rep = { id: req.id, error: { code: 'unauthorized', message: 'x' } };
+      else if (req.method === 'read_card_image') rep = { id: req.id, result: { mimeType: 'image/png', byteCount: 3, base64: 'AQID' } };
       else rep = { id: req.id, result: { echo: req.method, p: req.params } };
       s.write(JSON.stringify(rep) + '\n');
     });
@@ -35,11 +36,11 @@ const setup = (ports, name) => {
 };
 const call = (bridge, name, args) => bridge.handle({ id: 1, method: 'tools/call', params: { name, arguments: args } });
 
-test('tools/list 包晒 14 個工具', async () => {
+test('tools/list 包晒 30 個工具', async () => {
   const b = require('./jikfu-mcp-bridge.js');
   const r = await b.handle({ id: 1, method: 'tools/list' });
   const names = r.result.tools.map((t) => t.name).sort();
-  assert.deepStrictEqual(names, ['add_cards', 'add_tag', 'create_compose', 'create_mode', 'create_scenario', 'list_cards', 'list_compose', 'list_scenarios', 'move_to_trash', 'read_card', 'search_cards', 'set_favourite', 'set_pinned', 'update_cards']);
+  assert.deepStrictEqual(names, ['add_cards', 'add_tag', 'create_compose', 'create_mode', 'create_scenario', 'delete_mode', 'delete_scenario', 'delete_tag', 'list_cards', 'list_compose', 'list_modes', 'list_scenarios', 'list_tags', 'list_trash', 'move_cards', 'move_mode', 'move_to_trash', 'purge_trash', 'read_card', 'read_card_image', 'rename_mode', 'rename_scenario', 'rename_tag', 'reorder_scenarios', 'restore_from_trash', 'search_cards', 'set_favourite', 'set_pinned', 'update_cards', 'update_compose']);
   const t = Object.fromEntries(r.result.tools.map((x) => [x.name, x]));
   assert.match(t.add_cards.description, /wait for the user to explicitly confirm/);
   assert.strictEqual(t.move_to_trash.annotations.destructiveHint, true);
@@ -120,4 +121,71 @@ test('已存 token 嘅 port 變咗 → 探其他 port 照用', async () => {
   assert.ok(!r.result.isError);
   assert.strictEqual(a.st.issued, 1);
   a.srv.close();
+});
+
+test('read_card_image 回傳 MCP image 內容', async () => {
+  const a = await fakeJikfu();
+  const { b } = await setup([a.port], 'claude-desktop');
+  const r = await call(b, 'read_card_image', { id: 'X' });
+  assert.ok(!r.result.isError);
+  assert.deepStrictEqual(r.result.content[0], { type: 'image', data: 'AQID', mimeType: 'image/png' });
+  assert.deepStrictEqual(JSON.parse(r.result.content[1].text), { mimeType: 'image/png', byteCount: 3 });
+  await new Promise((x) => a.srv.close(x));
+});
+
+test('add_cards：imagePath 由橋接讀成 imageBase64，唔會傳路徑俾 Jikfu', async () => {
+  const a = await fakeJikfu();
+  const { b } = await setup([a.port], 'claude-desktop');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jk-img-'));
+  const f = path.join(dir, 'a.png'); fs.writeFileSync(f, Buffer.from([1, 2, 3]));
+  const r = await call(b, 'add_cards', { cards: [{ title: '相', kind: 'image', scenarioName: 'S', imagePath: f }, { title: 't', kind: 'text', scenarioName: 'S' }] });
+  assert.ok(!r.result.isError);
+  const sent = a.st.seen.filter((x) => x.method === 'add_cards').pop().params.cards;
+  assert.strictEqual(sent[0].imageBase64, 'AQID');
+  assert.ok(!('imagePath' in sent[0]));
+  assert.strictEqual(sent[1].kind, 'text');
+  await new Promise((x) => a.srv.close(x));
+});
+
+test('add_cards：相對路徑、唔係檔案、超過 10 MB 都有人話錯誤', async () => {
+  const a = await fakeJikfu();
+  const { b } = await setup([a.port], 'claude-desktop');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jk-img-'));
+  const big = path.join(dir, 'big.png'); fs.writeFileSync(big, Buffer.alloc(10000001));
+  for (const p of ['relative.png', dir, big]) {
+    const r = await call(b, 'add_cards', { cards: [{ title: 'x', kind: 'image', scenarioName: 'S', imagePath: p }] });
+    assert.strictEqual(r.result.isError, true, p);
+  }
+  await new Promise((x) => a.srv.close(x));
+});
+
+test('管理類工具：刪除類標明 destructive，改名類唔標', async () => {
+  const b = require('./jikfu-mcp-bridge.js');
+  const r = await b.handle({ id: 1, method: 'tools/list' });
+  const t = Object.fromEntries(r.result.tools.map((x) => [x.name, x]));
+  for (const n of ['delete_scenario', 'delete_mode', 'delete_tag', 'purge_trash', 'update_compose']) assert.strictEqual(t[n].annotations.destructiveHint, true, n);
+  for (const n of ['rename_scenario', 'rename_mode', 'rename_tag', 'move_cards', 'restore_from_trash', 'reorder_scenarios', 'move_mode']) assert.strictEqual(t[n].annotations.destructiveHint, false, n);
+  for (const n of ['list_modes', 'list_tags', 'list_trash']) assert.strictEqual(t[n].annotations.readOnlyHint, true, n);
+  assert.match(t.purge_trash.description, /IRREVERSIBLE/);
+});
+
+test('update_cards：imagePath 一樣由橋接讀成 imageBase64', async () => {
+  const a = await fakeJikfu();
+  const { b } = await setup([a.port], 'claude-desktop');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jk-img-'));
+  const f = path.join(dir, 'a.png'); fs.writeFileSync(f, Buffer.from([1, 2, 3]));
+  const r = await call(b, 'update_cards', { cards: [{ cardID: 'X', imagePath: f }] });
+  assert.ok(!r.result.isError);
+  const sent = a.st.seen.filter((x) => x.method === 'update_cards').pop().params.cards[0];
+  assert.strictEqual(sent.imageBase64, 'AQID');
+  assert.ok(!('imagePath' in sent));
+  await new Promise((x) => a.srv.close(x));
+});
+
+test('管理類工具照原樣轉發參數俾 Jikfu', async () => {
+  const a = await fakeJikfu();
+  const { b } = await setup([a.port], 'claude-desktop');
+  const r = await call(b, 'move_cards', { cardIDs: ['A', 'B'], toScenarioID: 'S' });
+  assert.deepStrictEqual(JSON.parse(r.result.content[0].text), { echo: 'move_cards', p: { cardIDs: ['A', 'B'], toScenarioID: 'S' } });
+  await new Promise((x) => a.srv.close(x));
 });
